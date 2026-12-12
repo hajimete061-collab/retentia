@@ -37,3 +37,27 @@ test('installer removes old handlers and preserves unrelated handlers', () => {
   assert.equal(prior.hooks.UserPromptSubmit.length, 2);
   assert.equal(prior.hooks.UserPromptSubmit[1].hooks[0].command, 'independent-report');
 });
+
+test('Codex migration keeps other trust indices and refuses mixed groups', () => {
+  const source = readFileSync('scripts/vscode-install.mjs', 'utf8');
+  const functions = source.slice(source.indexOf('function buildRetentiaHookSpecs('), source.indexOf('function shellCommand('));
+  const context = {shellCommand: args => args.join(' '), process};
+  vm.createContext(context);
+  vm.runInContext(functions, context);
+  const managed = command => ({hooks:[{command:'C:\\Users\\david\\.retentia\\hooks\\retentia-hook.cmd '+command}]});
+  const other = command => ({hooks:[{command}]});
+  const config = {hooks:{UserPromptSubmit:[managed('user-prompt-submit'),other('report')],
+    PreToolUse:[managed('pre-tool-use'),other('moonveil-pre')],
+    PostToolUse:[managed('post-tool-use')], Stop:[managed('stop'),other('report-stop'),other('moonveil-stop')]}};
+  context.upsertRetentiaHooks(config, context.buildRetentiaHookSpecs('/x/retentia-enforcement.mjs'), {includeHandlerMetadata:true});
+  assert.equal(config.hooks.UserPromptSubmit[0].hooks[0].command,'C:\\Users\\david\\.retentia\\hooks\\retentia-hook.cmd user-prompt-submit');
+  assert.equal(config.hooks.UserPromptSubmit[1].hooks[0].command,'report');
+  assert.equal(config.hooks.PreToolUse[0].hooks.length,0);
+  assert.equal(config.hooks.PreToolUse[1].hooks[0].command,'moonveil-pre');
+  assert.equal(config.hooks.PostToolUse.length,0);
+  assert.equal(config.hooks.Stop[0].hooks.length,0);
+  assert.equal(config.hooks.Stop[1].hooks[0].command,'report-stop');
+  assert.equal(config.hooks.Stop[2].hooks[0].command,'moonveil-stop');
+  const mixed = {hooks:{Stop:[{hooks:[{command:'C:\\Users\\david\\.retentia\\hooks\\retentia-hook.cmd stop'},{command:'other'}]}]}};
+  assert.throws(() => context.upsertRetentiaHooks(mixed, context.buildRetentiaHookSpecs('/x/retentia-enforcement.mjs'), {includeHandlerMetadata:true}), /Mixed Retentia/);
+});

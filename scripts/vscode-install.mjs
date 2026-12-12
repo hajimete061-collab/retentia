@@ -232,7 +232,12 @@ function resolveVsCodeMcpConfigPaths() {
 }
 
 function installRetentiaHooks() {
-  const hookScriptPath = writeRetentiaHookScript();
+  // Detect unsupported mixed Codex groups before overwriting the shared
+  // installed script. The installer will read the live config again to write.
+  const hookScriptPath = join(homedir(), '.retentia', 'hooks', 'retentia-enforcement.mjs');
+  const hooksConfig = readJsonObject(join(homedir(), '.codex', 'hooks.json'), {hooks:{}});
+  upsertRetentiaHooks(hooksConfig, buildRetentiaHookSpecs(hookScriptPath), {includeHandlerMetadata:true});
+  writeRetentiaHookScript();
   installCodexHooks(hookScriptPath);
   installClaudeCodeHooks(hookScriptPath);
 }
@@ -305,7 +310,26 @@ function upsertRetentiaHooks(
     const existingGroups = Array.isArray(config.hooks[eventName])
       ? config.hooks[eventName]
       : [];
-    const filteredGroups = removeRetentiaHookHandlers(existingGroups);
+    let filteredGroups;
+    if (includeHandlerMetadata) {
+      // Codex trust keys include group and handler indices. Keep an empty
+      // group where removing our sole handler would otherwise shift another
+      // group's trust key. Mixed groups cannot be changed without shifting a
+      // handler index or changing the shared group fingerprint.
+      const removed = new Set();
+      filteredGroups = existingGroups.map((entry, index) => {
+        if (!entry || !Array.isArray(entry.hooks)) return entry;
+        const managed = entry.hooks.filter(isRetentiaEnforcementHook);
+        if (!managed.length) return entry;
+        if (managed.length !== entry.hooks.length)
+          throw Error(`Mixed Retentia and unrelated Codex handlers in ${eventName}; preserve trust and resolve the group explicitly`);
+        removed.add(index);
+        return {...entry, hooks:[]};
+      });
+      while (filteredGroups.length && removed.has(filteredGroups.length - 1)) filteredGroups.pop();
+    } else {
+      filteredGroups = removeRetentiaHookHandlers(existingGroups);
+    }
     if (!spec) {
       if (eventName in config.hooks) config.hooks[eventName] = filteredGroups;
       continue;
@@ -335,6 +359,14 @@ function upsertRetentiaHooks(
       const index = managedIndexes[0];
       const entry = existingGroups[index];
       if (entry.hooks.length === 1 && entry.matcher === undefined) {
+        const prior = entry.hooks[0];
+        // The existing Windows wrapper already calls the shared script with
+        // this event. Preserve its declaration and its existing Codex trust.
+        if (includeHandlerMetadata && eventName === 'UserPromptSubmit' && !prior.commandWindows &&
+            /[\\/]\.retentia[\\/]hooks[\\/]retentia-hook\.cmd["\s]+user-prompt-submit\s*$/i.test(prior.command)) {
+          config.hooks[eventName] = existingGroups;
+          continue;
+        }
         config.hooks[eventName] = existingGroups.map((value, i) => i === index ? {...entry, hooks:[handler]} : value);
         continue;
       }
