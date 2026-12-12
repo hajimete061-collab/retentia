@@ -61,3 +61,18 @@ test('Codex migration keeps other trust indices and refuses mixed groups', () =>
   const mixed = {hooks:{Stop:[{hooks:[{command:'C:\\Users\\david\\.retentia\\hooks\\retentia-hook.cmd stop'},{command:'other'}]}]}};
   assert.throws(() => context.upsertRetentiaHooks(mixed, context.buildRetentiaHookSpecs('/x/retentia-enforcement.mjs'), {includeHandlerMetadata:true}), /Mixed Retentia/);
 });
+
+test('mixed-group preflight fails before the installed script is written', () => {
+  const source = readFileSync('scripts/vscode-install.mjs', 'utf8');
+  const orchestration = source.slice(source.indexOf('function installRetentiaHooks()'),source.indexOf('function writeRetentiaHookScript()'));
+  const functions = source.slice(source.indexOf('function buildRetentiaHookSpecs('),source.indexOf('function shellCommand('));
+  let writes = 0;
+  const mixed = {hooks:{Stop:[{hooks:[{command:'C:\\Users\\david\\.retentia\\hooks\\retentia-hook.cmd stop'},{command:'other'}]}]}};
+  const context = {join, homedir:()=>'/fixture', shellCommand:args=>args.join(' '), process,
+    readJsonObject:()=>mixed, writeRetentiaHookScript:()=>{writes++;},
+    installCodexHooks:()=>{writes++;}, installClaudeCodeHooks:()=>{writes++;}};
+  vm.createContext(context);
+  vm.runInContext(functions+'\n'+orchestration,context);
+  assert.throws(()=>context.installRetentiaHooks(), /Mixed Retentia/);
+  assert.equal(writes,0);
+});
