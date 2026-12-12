@@ -327,6 +327,18 @@ function upsertRetentiaHooks(
       group.matcher = spec.matcher;
     }
 
+    // Keep an unrelated hook's group index stable when updating the common
+    // one-handler registration; Codex associates trust with that position.
+    const managedIndexes = existingGroups.flatMap((entry, index) =>
+      entry && Array.isArray(entry.hooks) && entry.hooks.some(isRetentiaEnforcementHook) ? [index] : []);
+    if (managedIndexes.length === 1 && spec.matcher === undefined) {
+      const index = managedIndexes[0];
+      const entry = existingGroups[index];
+      if (entry.hooks.length === 1 && entry.matcher === undefined) {
+        config.hooks[eventName] = existingGroups.map((value, i) => i === index ? {...entry, hooks:[handler]} : value);
+        continue;
+      }
+    }
     config.hooks[eventName] = [...filteredGroups, group];
   }
 }
