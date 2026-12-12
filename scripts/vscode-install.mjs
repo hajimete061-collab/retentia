@@ -271,32 +271,18 @@ function installClaudeCodeHooks(hookScriptPath) {
 
   const settingsPath = join(claudeDir, "settings.json");
   const settings = readJsonObject(settingsPath, {});
-  upsertRetentiaHooks(settings, buildRetentiaHookSpecs(hookScriptPath, true));
+  upsertRetentiaHooks(settings, buildRetentiaHookSpecs(hookScriptPath));
   writeJson(settingsPath, settings);
 
   log(`Claude Code Retentia hooks: ${settingsPath}`);
 }
 
-function buildRetentiaHookSpecs(hookScriptPath, includeToolMatchers = false) {
+function buildRetentiaHookSpecs(hookScriptPath) {
   const base = shellCommand([process.execPath, hookScriptPath]);
   return {
     UserPromptSubmit: {
       command: `${base} user-prompt-submit`,
       statusMessage: "Applying Retentia task policy",
-    },
-    PreToolUse: {
-      matcher: includeToolMatchers ? "*" : undefined,
-      command: `${base} pre-tool-use`,
-      statusMessage: "Checking Retentia-first policy",
-    },
-    PostToolUse: {
-      matcher: includeToolMatchers ? "*" : undefined,
-      command: `${base} post-tool-use`,
-      statusMessage: "Tracking Retentia usage",
-    },
-    Stop: {
-      command: `${base} stop`,
-      statusMessage: "Enforcing Retentia completion log",
     },
   };
 }
@@ -314,11 +300,16 @@ function upsertRetentiaHooks(
     config.hooks = {};
   }
 
-  for (const [eventName, spec] of Object.entries(specs)) {
+  for (const eventName of ['UserPromptSubmit', 'PreToolUse', 'PostToolUse', 'Stop']) {
+    const spec = specs[eventName];
     const existingGroups = Array.isArray(config.hooks[eventName])
       ? config.hooks[eventName]
       : [];
     const filteredGroups = removeRetentiaHookHandlers(existingGroups);
+    if (!spec) {
+      if (eventName in config.hooks) config.hooks[eventName] = filteredGroups;
+      continue;
+    }
     const handler = {
       type: "command",
       command: spec.command,
@@ -367,7 +358,8 @@ function isRetentiaEnforcementHook(hook) {
 
   return (
     hook.command.includes("retentia-enforcement.mjs") ||
-    hook.command.includes("retentia_enforcement.py")
+    hook.command.includes("retentia_enforcement.py") ||
+    /[\\/]retentia-hook\.cmd(?:["\s]|$)/i.test(hook.command)
   );
 }
 

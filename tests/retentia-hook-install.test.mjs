@@ -1,0 +1,37 @@
+import assert from 'node:assert/strict';
+import {execFileSync} from 'node:child_process';
+import {readFileSync, mkdtempSync, readdirSync, rmSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import test from 'node:test';
+import vm from 'node:vm';
+
+test('policy remains non-blocking and does not create per-turn state', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'retentia-hook-candidate-'));
+  try {
+    for (const command of ['user-prompt-submit', 'pre-tool-use', 'post-tool-use', 'stop']) {
+      const output = execFileSync(process.execPath, ['hooks/retentia-enforcement.mjs', command], {
+        input: JSON.stringify({session_id: 'fixture', turn_id: 'fixture'}), encoding: 'utf8',
+        env: {...process.env, RETENTIA_HOOK_STATE_DIR: dir},
+      });
+      if (command === 'user-prompt-submit') assert.match(JSON.parse(output).hookSpecificOutput.additionalContext, /non-blocking/);
+      else assert.equal(output, '');
+    }
+    assert.deepEqual(readdirSync(dir), []);
+  } finally { rmSync(dir, {recursive: true, force: true}); }
+});
+
+test('installer removes old handlers and preserves unrelated handlers', () => {
+  const source = readFileSync('scripts/vscode-install.mjs', 'utf8');
+  const functions = source.slice(source.indexOf('function buildRetentiaHookSpecs('), source.indexOf('function shellCommand('));
+  const context = {shellCommand: args => args.join(' '), process};
+  vm.createContext(context);
+  vm.runInContext(functions, context);
+  const prior = {hooks: {PreToolUse: [{hooks: [{command: 'C:\\Users\\david\\.retentia\\hooks\\retentia-hook.cmd pre-tool-use'}, {command: 'other'}]}], Stop: [{hooks: [{command: '/x/retentia-enforcement.mjs stop'}, {command: 'moonveil'}]}]}};
+  context.upsertRetentiaHooks(prior, context.buildRetentiaHookSpecs('/x/retentia-enforcement.mjs'));
+  assert.deepEqual(prior.hooks.PreToolUse[0].hooks.map(h => h.command), ['other']);
+  assert.deepEqual(prior.hooks.Stop[0].hooks.map(h => h.command), ['moonveil']);
+  assert.equal(prior.hooks.UserPromptSubmit.length, 1);
+  context.upsertRetentiaHooks(prior, context.buildRetentiaHookSpecs('/x/retentia-enforcement.mjs'));
+  assert.equal(prior.hooks.UserPromptSubmit.length, 1);
+});

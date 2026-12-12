@@ -175,21 +175,8 @@ The installer registers that script in:
 
 The hooks run on these lifecycle events:
 
-- `UserPromptSubmit`: injects Retentia-first task instructions into the model context.
-- `PreToolUse`: blocks non-Retentia technical tools until a Retentia read is observed.
-- `PostToolUse`: tracks whether the current turn has inspected and updated Retentia.
-- `Stop`: blocks task completion until Retentia has been updated after substantive work.
-
-Valid Retentia read tools are:
-
-- `memory_search`
-- `memory_context`
-- `dashboard_snapshot`
-
-Valid Retentia write tools are:
-
-- `agent_event`
-- `memory_add`
+- `UserPromptSubmit`: injects non-blocking guidance for memory and telemetry.
+  Per-tool tracking and completion blocking are not used.
 
 The hook installation is idempotent. Re-running the installer replaces older
 Retentia enforcement hooks while preserving unrelated hooks already configured
