@@ -64,7 +64,7 @@ test('Codex migration keeps other trust indices and refuses mixed groups', () =>
 
 test('mixed-group preflight fails before the installed script is written', () => {
   const source = readFileSync('scripts/vscode-install.mjs', 'utf8');
-  const orchestration = source.slice(source.indexOf('function installRetentiaHooks()'),source.indexOf('function writeRetentiaHookScript()'));
+  const orchestration = source.slice(source.indexOf('function preflightRetentiaHooks()'),source.indexOf('function writeRetentiaHookScript()'));
   const functions = source.slice(source.indexOf('function buildRetentiaHookSpecs('),source.indexOf('function shellCommand('));
   let writes = 0;
   const mixed = {hooks:{Stop:[{hooks:[{command:'C:\\Users\\david\\.retentia\\hooks\\retentia-hook.cmd stop'},{command:'other'}]}]}};
@@ -74,5 +74,17 @@ test('mixed-group preflight fails before the installed script is written', () =>
   vm.createContext(context);
   vm.runInContext(functions+'\n'+orchestration,context);
   assert.throws(()=>context.installRetentiaHooks(), /Mixed Retentia/);
+  assert.equal(writes,0);
+});
+
+test('installer preflight precedes reinstall reset and install flow', () => {
+  const source = readFileSync('scripts/vscode-install.mjs', 'utf8').replaceAll('\r\n','\n');
+  const entry = source.slice(source.indexOf('try {\n  preflightRetentiaHooks();'),source.indexOf('\nfunction installFlow()'));
+  assert.ok(entry.startsWith('try {'), 'installer entry not found');
+  let writes = 0;
+  const context = {mode:'reinstall', log:()=>{}, preflightRetentiaHooks:()=>{throw Error('mixed fixture');},
+    resetEnvironment:()=>{writes++;}, installFlow:()=>{writes++;}, fail:message=>{throw Error(message);}};
+  vm.createContext(context);
+  assert.throws(()=>vm.runInContext(entry,context), /mixed fixture/);
   assert.equal(writes,0);
 });

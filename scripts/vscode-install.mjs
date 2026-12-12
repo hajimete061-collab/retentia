@@ -27,6 +27,7 @@ if (mode !== "install" && mode !== "reinstall") {
 }
 
 try {
+  preflightRetentiaHooks();
   if (mode === "reinstall") {
     log("Reinstall mode: resetting extension and MCP config");
     resetEnvironment();
@@ -231,12 +232,17 @@ function resolveVsCodeMcpConfigPaths() {
   return unique(paths);
 }
 
-function installRetentiaHooks() {
-  // Detect unsupported mixed Codex groups before overwriting the shared
-  // installed script. The installer will read the live config again to write.
+function preflightRetentiaHooks() {
+  // Detect unsupported mixed Codex groups before any installer writes, and
+  // again immediately before updating hooks in case the config changed.
   const hookScriptPath = join(homedir(), '.retentia', 'hooks', 'retentia-enforcement.mjs');
   const hooksConfig = readJsonObject(join(homedir(), '.codex', 'hooks.json'), {hooks:{}});
   upsertRetentiaHooks(hooksConfig, buildRetentiaHookSpecs(hookScriptPath), {includeHandlerMetadata:true});
+  return hookScriptPath;
+}
+
+function installRetentiaHooks() {
+  const hookScriptPath = preflightRetentiaHooks();
   writeRetentiaHookScript();
   installCodexHooks(hookScriptPath);
   installClaudeCodeHooks(hookScriptPath);
