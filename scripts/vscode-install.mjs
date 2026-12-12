@@ -22,22 +22,27 @@ const RETENTIA_HOOK_SCRIPT = readFileSync(join(ROOT_DIR, "hooks", "retentia-enfo
 let codeCliResolutionHint = "";
 
 const mode = (process.argv[2] || "install").trim().toLowerCase();
-if (mode !== "install" && mode !== "reinstall") {
-  fail(`Unknown mode '${mode}'. Use 'install' or 'reinstall'.`);
+if (mode !== "install" && mode !== "reinstall" && mode !== "hooks-only") {
+  fail(`Unknown mode '${mode}'. Use 'install', 'reinstall' or 'hooks-only'.`);
 }
 
 try {
   preflightRetentiaHooks();
-  if (mode === "reinstall") {
-    log("Reinstall mode: resetting extension and MCP config");
-    resetEnvironment();
+  if (mode === "hooks-only") {
+    installRetentiaHooks();
+  } else {
+    if (mode === "reinstall") {
+      log("Reinstall mode: resetting extension and MCP config");
+      resetEnvironment();
+    }
+    installFlow();
   }
-
-  installFlow();
   log("Install complete");
-  log(
-    "If VS Code commands do not appear immediately, run 'Developer: Reload Window' in VS Code.",
-  );
+  if (mode !== "hooks-only") {
+    log(
+      "If VS Code commands do not appear immediately, run 'Developer: Reload Window' in VS Code.",
+    );
+  }
 } catch (error) {
   const message = error instanceof Error ? error.message : String(error);
   fail(message);

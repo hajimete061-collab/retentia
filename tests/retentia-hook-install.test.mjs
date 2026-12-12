@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
-import {readFileSync, mkdtempSync, readdirSync, rmSync} from 'node:fs';
+import {readFileSync, mkdtempSync, mkdirSync, readdirSync, rmSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import test from 'node:test';
@@ -87,4 +87,43 @@ test('installer preflight precedes reinstall reset and install flow', () => {
   vm.createContext(context);
   assert.throws(()=>vm.runInContext(entry,context), /mixed fixture/);
   assert.equal(writes,0);
+});
+
+test('hooks-only runs hook reconciliation without reset or full install', () => {
+  const source = readFileSync('scripts/vscode-install.mjs', 'utf8').replaceAll('\r\n','\n');
+  const entry = source.slice(source.indexOf('try {\n  preflightRetentiaHooks();'),source.indexOf('\nfunction installFlow()'));
+  let preflight = 0, hooks = 0, other = 0;
+  const context = {mode:'hooks-only', log:()=>{}, preflightRetentiaHooks:()=>{preflight++;},
+    installRetentiaHooks:()=>{hooks++;}, resetEnvironment:()=>{other++;}, installFlow:()=>{other++;},
+    fail:message=>{throw Error(message);}};
+  vm.createContext(context);
+  vm.runInContext(entry,context);
+  assert.equal(preflight,1); assert.equal(hooks,1); assert.equal(other,0);
+});
+
+test('hooks-only installs in an isolated Windows home without touching other settings', {skip:process.platform!=='win32'}, () => {
+  const home=mkdtempSync(join(tmpdir(),'retentia-hooks-only-'));
+  try {
+    const env={...process.env,USERPROFILE:home};
+    const actualHome=execFileSync(process.execPath,['-e',"process.stdout.write(require('node:os').homedir())"],{env,encoding:'utf8'});
+    assert.equal(actualHome.toLowerCase(),home.toLowerCase());
+    mkdirSync(join(home,'.codex')); mkdirSync(join(home,'.claude'));
+    const wrapper='C:\\Users\\fixture\\.retentia\\hooks\\retentia-hook.cmd';
+    const group=command=>({hooks:[{type:'command',command}]});
+    const codex={hooks:{UserPromptSubmit:[group(wrapper+' user-prompt-submit'),group('echo report')],
+      PreToolUse:[group(wrapper+' pre-tool-use'),group('echo moonveil')],Stop:[group(wrapper+' stop'),group('echo closeout')]}};
+    writeFileSync(join(home,'.codex','hooks.json'),JSON.stringify(codex));
+    const claude={unrelated:{keep:true},hooks:{Stop:[group('echo custom')]}};
+    writeFileSync(join(home,'.claude','settings.json'),JSON.stringify(claude));
+    execFileSync(process.execPath,['scripts/vscode-install.mjs','hooks-only'],{env,encoding:'utf8'});
+    const actual=JSON.parse(readFileSync(join(home,'.codex','hooks.json'),'utf8'));
+    assert.deepEqual(actual.hooks.UserPromptSubmit[1],codex.hooks.UserPromptSubmit[1]);
+    assert.deepEqual(actual.hooks.PreToolUse[1],codex.hooks.PreToolUse[1]);
+    assert.deepEqual(actual.hooks.Stop[1],codex.hooks.Stop[1]);
+    assert.equal(actual.hooks.PreToolUse[0].hooks.length,0);
+    assert.equal(actual.hooks.Stop[0].hooks.length,0);
+    assert.equal(readFileSync(join(home,'.retentia','hooks','retentia-enforcement.mjs'),'utf8'),readFileSync('hooks/retentia-enforcement.mjs','utf8'));
+    assert.deepEqual(JSON.parse(readFileSync(join(home,'.claude','settings.json'),'utf8')).unrelated,claude.unrelated);
+    assert.deepEqual(readdirSync(join(home,'.codex')).sort(),['hooks.json']);
+  } finally { rmSync(home,{recursive:true,force:true}); }
 });

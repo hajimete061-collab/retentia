@@ -166,6 +166,11 @@ RETENTIA_VSCODE_PROFILE="Profile Name" npm run reinstall:vscode
 ~/.retentia/hooks/retentia-enforcement.mjs
 ```
 
+For a hook-only reconciliation from an integrated source checkout, use
+`node scripts/vscode-install.mjs hooks-only`. This updates the shared script
+and its Retentia registrations for Codex and Claude Code without rebuilding
+dependencies, changing MCP configuration or reinstalling the VS Code extension.
+
 The installer registers that script in:
 
 ```text
