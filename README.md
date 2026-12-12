@@ -182,6 +182,13 @@ The hook installation is idempotent. Re-running the installer replaces older
 Retentia enforcement hooks while preserving unrelated hooks already configured
 for Codex or Claude Code.
 
+For Codex, an empty hook group may remain where removing a retired Retentia
+handler would otherwise move another hook's trust key. Empty groups execute no
+handler. The installer refuses mixed Retentia and unrelated handlers in one
+Codex group before installation or reinstall writes; resolve that configuration
+without changing unrelated trust. A changed hook declaration may require the
+normal Codex `/hooks` trust review. Installation alone does not prove dispatch.
+
 ## CLI Basics
 
 The package exposes one primary binary:
