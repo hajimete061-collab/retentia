@@ -194,6 +194,13 @@ Codex group before installation or reinstall writes; resolve that configuration
 without changing unrelated trust. A changed hook declaration may require the
 normal Codex `/hooks` trust review. Installation alone does not prove dispatch.
 
+Deploy hooks only during exclusive maintenance: stop or close potential writers
+first, and back up the shared hook script, Codex `hooks.json` and Claude
+`settings.json`, or record which files are absent. Run the existing preflight
+and rollback path, then verify configuration, trust and activation. Defer
+activation if exclusive access cannot be established. The comparison followed
+by rename is not atomic against non-cooperating external writers.
+
 ## CLI Basics
 
 The package exposes one primary binary:
