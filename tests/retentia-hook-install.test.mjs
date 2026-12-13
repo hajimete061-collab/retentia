@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
-import {execFileSync} from 'node:child_process';
-import {readFileSync, mkdtempSync, mkdirSync, readdirSync, rmSync, writeFileSync} from 'node:fs';
+import {execFileSync, spawnSync} from 'node:child_process';
+import {existsSync, readFileSync, mkdtempSync, mkdirSync, readdirSync, rmSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import test from 'node:test';
@@ -62,21 +62,6 @@ test('Codex migration keeps other trust indices and refuses mixed groups', () =>
   assert.throws(() => context.upsertRetentiaHooks(mixed, context.buildRetentiaHookSpecs('/x/retentia-enforcement.mjs'), {includeHandlerMetadata:true}), /Mixed Retentia/);
 });
 
-test('mixed-group preflight fails before the installed script is written', () => {
-  const source = readFileSync('scripts/vscode-install.mjs', 'utf8');
-  const orchestration = source.slice(source.indexOf('function preflightRetentiaHooks()'),source.indexOf('function writeRetentiaHookScript()'));
-  const functions = source.slice(source.indexOf('function buildRetentiaHookSpecs('),source.indexOf('function shellCommand('));
-  let writes = 0;
-  const mixed = {hooks:{Stop:[{hooks:[{command:'C:\\Users\\david\\.retentia\\hooks\\retentia-hook.cmd stop'},{command:'other'}]}]}};
-  const context = {join, homedir:()=>'/fixture', shellCommand:args=>args.join(' '), process,
-    readJsonObject:()=>mixed, writeRetentiaHookScript:()=>{writes++;},
-    installCodexHooks:()=>{writes++;}, installClaudeCodeHooks:()=>{writes++;}};
-  vm.createContext(context);
-  vm.runInContext(functions+'\n'+orchestration,context);
-  assert.throws(()=>context.installRetentiaHooks(), /Mixed Retentia/);
-  assert.equal(writes,0);
-});
-
 test('installer preflight precedes reinstall reset and install flow', () => {
   const source = readFileSync('scripts/vscode-install.mjs', 'utf8').replaceAll('\r\n','\n');
   const entry = source.slice(source.indexOf('try {\n  preflightRetentiaHooks();'),source.indexOf('\nfunction installFlow()'));
@@ -126,4 +111,37 @@ test('hooks-only installs in an isolated Windows home without touching other set
     assert.deepEqual(JSON.parse(readFileSync(join(home,'.claude','settings.json'),'utf8')).unrelated,claude.unrelated);
     assert.deepEqual(readdirSync(join(home,'.codex')).sort(),['hooks.json']);
   } finally { rmSync(home,{recursive:true,force:true}); }
+});
+
+test('hooks-only preflights Claude and rolls back only unchanged files', {skip:process.platform!=='win32'}, () => {
+  for (const scenario of ['invalid-claude','mixed-codex','write-failure','existing-script','concurrent-change']) {
+    const home=mkdtempSync(join(tmpdir(),'retentia-rollback-'));
+    try {
+      const env={...process.env,USERPROFILE:home};
+      const actual=execFileSync(process.execPath,['-e',"process.stdout.write(require('node:os').homedir())"],{env,encoding:'utf8'});
+      assert.equal(actual.toLowerCase(),home.toLowerCase());
+      mkdirSync(join(home,'.codex')); mkdirSync(join(home,'.claude'));
+      const codex=join(home,'.codex','hooks.json'),claude=join(home,'.claude','settings.json');
+      const script=join(home,'.retentia','hooks','retentia-enforcement.mjs');
+      const originalCodex=scenario==='mixed-codex' ? JSON.stringify({hooks:{Stop:[{hooks:[{command:'C:\\Users\\fixture\\.retentia\\hooks\\retentia-hook.cmd stop'},{command:'unrelated'}]}]}}) : '{"hooks":{},"keep":"codex"}';
+      const originalClaude='{"hooks":{},"keep":"claude"}';
+      writeFileSync(codex,originalCodex);
+      writeFileSync(claude,scenario==='invalid-claude' ? '{invalid' : originalClaude);
+      if (scenario==='existing-script') { mkdirSync(join(home,'.retentia','hooks'),{recursive:true}); writeFileSync(script,'prior script'); }
+      if (!['invalid-claude','mixed-codex'].includes(scenario)) {
+        const preload=join(home,'inject.cjs');
+        writeFileSync(preload,`const fs=require('node:fs');const {syncBuiltinESMExports}=require('node:module');const rename=fs.renameSync;let n=0;fs.renameSync=(a,b)=>{if(++n===3){if(process.env.MS465_CONCURRENT)fs.writeFileSync(process.env.MS465_CONCURRENT,'concurrent edit');throw Error('injected later write failure');}return rename(a,b);};syncBuiltinESMExports();`);
+        env.NODE_OPTIONS='--require='+preload;
+        if (scenario==='concurrent-change') env.MS465_CONCURRENT=codex;
+      }
+      const result=spawnSync(process.execPath,['scripts/vscode-install.mjs','hooks-only'],{env,encoding:'utf8'});
+      assert.notEqual(result.status,0,result.stdout+result.stderr);
+      assert.match(result.stderr,scenario==='invalid-claude'?/Could not parse/:scenario==='mixed-codex'?/Mixed Retentia/:/injected later write failure/);
+      assert.equal(readFileSync(codex,'utf8'),scenario==='concurrent-change'?'concurrent edit':originalCodex);
+      assert.equal(readFileSync(claude,'utf8'),scenario==='invalid-claude'?'{invalid':originalClaude);
+      if (scenario==='existing-script') assert.equal(readFileSync(script,'utf8'),'prior script');
+      else assert.equal(existsSync(script),false);
+      if (scenario==='concurrent-change') assert.match(result.stderr,/rollback incomplete/);
+    } finally { rmSync(home,{recursive:true,force:true}); }
+  }
 });

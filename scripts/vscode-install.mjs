@@ -1,13 +1,17 @@
 #!/usr/bin/env node
 import { spawnSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import {
   chmodSync,
   existsSync,
   mkdirSync,
+  lstatSync,
   readFileSync,
   readdirSync,
   renameSync,
+  rmdirSync,
   statSync,
+  unlinkSync,
   writeFileSync,
 } from "node:fs";
 import { homedir } from "node:os";
@@ -238,60 +242,78 @@ function resolveVsCodeMcpConfigPaths() {
 }
 
 function preflightRetentiaHooks() {
-  // Detect unsupported mixed Codex groups before any installer writes, and
-  // again immediately before updating hooks in case the config changed.
-  const hookScriptPath = join(homedir(), '.retentia', 'hooks', 'retentia-enforcement.mjs');
-  const hooksConfig = readJsonObject(join(homedir(), '.codex', 'hooks.json'), {hooks:{}});
-  upsertRetentiaHooks(hooksConfig, buildRetentiaHookSpecs(hookScriptPath), {includeHandlerMetadata:true});
-  return hookScriptPath;
+  const script=join(homedir(),'.retentia','hooks','retentia-enforcement.mjs');
+  const files=[script,join(homedir(),'.codex','hooks.json'),join(homedir(),'.claude','settings.json')]
+    .map(path=>({path,original:hookSnapshot(path)}));
+  const parse=row=>{
+    if (row.original===null) return {hooks:{}};
+    try {
+      const value=JSON.parse(row.original.toString('utf8'));
+      if (!value || typeof value!=='object' || Array.isArray(value)) throw Error('expected a JSON object');
+      return value;
+    } catch (error) { throw Error(`Could not parse ${row.path}: ${error.message}`); }
+  };
+  const codex=parse(files[1]),claude=parse(files[2]),specs=buildRetentiaHookSpecs(script);
+  upsertRetentiaHooks(codex,specs,{includeHandlerMetadata:true});
+  upsertRetentiaHooks(claude,specs);
+  files[0].updated=Buffer.from(RETENTIA_HOOK_SCRIPT);
+  files[1].updated=Buffer.from(JSON.stringify(codex,null,2)+'\n');
+  files[2].updated=Buffer.from(JSON.stringify(claude,null,2)+'\n');
+  return files;
 }
 
 function installRetentiaHooks() {
-  const hookScriptPath = preflightRetentiaHooks();
-  writeRetentiaHookScript();
-  installCodexHooks(hookScriptPath);
-  installClaudeCodeHooks(hookScriptPath);
+  const files=preflightRetentiaHooks(),changed=[],createdDirs=[];
+  const ensureDir=dir=>{
+    if (existsSync(dir)) return;
+    const parent=dirname(dir);
+    if (parent===dir) throw Error(`Cannot create ${dir}`);
+    ensureDir(parent);
+    try { mkdirSync(dir); createdDirs.push(dir); }
+    catch (error) { if (error.code!=='EEXIST') throw error; }
+  };
+  const replace=(row,bytes,expected)=>{
+    ensureDir(dirname(row.path));
+    const temp=join(dirname(row.path),`.retentia-hook-${randomUUID()}.tmp`);
+    try {
+      writeFileSync(temp,bytes,{flag:'wx',mode:row.mode ?? 0o600});
+      if (row.mode !== undefined) chmodSync(temp,row.mode);
+      if (!sameHookSnapshot(hookSnapshot(row.path),expected)) throw Error(`Concurrent change: ${row.path}`);
+      renameSync(temp,row.path);
+    } finally { if (existsSync(temp)) unlinkSync(temp); }
+  };
+  try {
+    for (const row of files) {
+      if (row.original!==null && row.original.equals(row.updated)) continue;
+      if (row.original!==null) row.mode=lstatSync(row.path).mode;
+      else if (row===files[0]) row.mode=0o755;
+      replace(row,row.updated,row.original);
+      changed.push(row);
+    }
+  } catch (error) {
+    const unresolved=[];
+    for (const row of changed.reverse()) {
+      try {
+        if (!sameHookSnapshot(hookSnapshot(row.path),row.updated)) { unresolved.push(row.path); continue; }
+        if (row.original===null) unlinkSync(row.path);
+        else replace(row,row.original,row.updated);
+      } catch { unresolved.push(row.path); }
+    }
+    for (const dir of createdDirs.reverse()) {
+      try { rmdirSync(dir); } catch (failure) { if (failure.code!=='ENOENT') unresolved.push(dir); }
+    }
+    throw Error(`${error.message}${unresolved.length ? `; rollback incomplete: ${unresolved.join(', ')}` : ''}`);
+  }
 }
 
-function writeRetentiaHookScript() {
-  const hookScriptPath = join(
-    homedir(),
-    ".retentia",
-    "hooks",
-    "retentia-enforcement.mjs",
-  );
-  mkdirSync(dirname(hookScriptPath), { recursive: true });
-  writeFileSync(hookScriptPath, RETENTIA_HOOK_SCRIPT, "utf8");
-  chmodSync(hookScriptPath, 0o755);
-  log(`Retentia enforcement hook: ${hookScriptPath}`);
-  return hookScriptPath;
+function hookSnapshot(path) {
+  try {
+    const info=lstatSync(path);
+    if (!info.isFile() || info.isSymbolicLink()) throw Error(`Unsafe hook file: ${path}`);
+    return readFileSync(path);
+  } catch (error) { if (error.code==='ENOENT') return null; throw error; }
 }
-
-function installCodexHooks(hookScriptPath) {
-  const codexDir = join(homedir(), ".codex");
-  mkdirSync(codexDir, { recursive: true });
-
-  const hooksPath = join(codexDir, "hooks.json");
-  const hooksConfig = readJsonObject(hooksPath, { hooks: {} });
-  upsertRetentiaHooks(hooksConfig, buildRetentiaHookSpecs(hookScriptPath), {
-    includeHandlerMetadata: true,
-  });
-  writeJson(hooksPath, hooksConfig);
-
-  log(`Codex Retentia hooks: ${hooksPath}`);
-}
-
-function installClaudeCodeHooks(hookScriptPath) {
-  const claudeDir = join(homedir(), ".claude");
-  mkdirSync(claudeDir, { recursive: true });
-
-  const settingsPath = join(claudeDir, "settings.json");
-  const settings = readJsonObject(settingsPath, {});
-  upsertRetentiaHooks(settings, buildRetentiaHookSpecs(hookScriptPath));
-  writeJson(settingsPath, settings);
-
-  log(`Claude Code Retentia hooks: ${settingsPath}`);
-}
+function sameHookSnapshot(a,b) { return a===null ? b===null : b!==null && a.equals(b); }
 
 function buildRetentiaHookSpecs(hookScriptPath) {
   const base = shellCommand([process.execPath, hookScriptPath]);
