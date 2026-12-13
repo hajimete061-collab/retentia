@@ -1,12 +1,11 @@
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
 const trackedHook = join(process.cwd(), "hooks", "retentia-enforcement.mjs");
-const installedHook = "C:/Users/david/.retentia/hooks/retentia-enforcement.mjs";
 const stateDirs: string[] = [];
 
 function run(command: string, payload: Record<string, unknown>) {
@@ -73,12 +72,11 @@ describe("Retentia hook non-blocking contract", () => {
     expect(run("stop", payload)).not.toContain('"decision":"block"');
   });
 
-  it("keeps the installed hook aligned with the tracked source", () => {
+  it("does not write state during a turn", () => {
+    stateDirs.push(mkdtempSync(join(tmpdir(), "retentia-hook-")));
+    run("user-prompt-submit", startPayload());
+    expect(readdirSync(stateDirs[stateDirs.length - 1])).toEqual([]);
     expect(existsSync(trackedHook)).toBe(true);
-    expect(existsSync(installedHook)).toBe(true);
-    expect(readFileSync(installedHook, "utf8").trimEnd()).toBe(
-      readFileSync(trackedHook, "utf8").trimEnd(),
-    );
   });
 
   it("makes the installer read the tracked hook source", () => {

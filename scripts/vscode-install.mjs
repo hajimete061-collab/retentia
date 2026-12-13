@@ -1,13 +1,17 @@
 #!/usr/bin/env node
 import { spawnSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import {
   chmodSync,
   existsSync,
   mkdirSync,
+  lstatSync,
   readFileSync,
   readdirSync,
   renameSync,
+  rmdirSync,
   statSync,
+  unlinkSync,
   writeFileSync,
 } from "node:fs";
 import { homedir } from "node:os";
@@ -22,21 +26,27 @@ const RETENTIA_HOOK_SCRIPT = readFileSync(join(ROOT_DIR, "hooks", "retentia-enfo
 let codeCliResolutionHint = "";
 
 const mode = (process.argv[2] || "install").trim().toLowerCase();
-if (mode !== "install" && mode !== "reinstall") {
-  fail(`Unknown mode '${mode}'. Use 'install' or 'reinstall'.`);
+if (mode !== "install" && mode !== "reinstall" && mode !== "hooks-only") {
+  fail(`Unknown mode '${mode}'. Use 'install', 'reinstall' or 'hooks-only'.`);
 }
 
 try {
-  if (mode === "reinstall") {
-    log("Reinstall mode: resetting extension and MCP config");
-    resetEnvironment();
+  preflightRetentiaHooks();
+  if (mode === "hooks-only") {
+    installRetentiaHooks();
+  } else {
+    if (mode === "reinstall") {
+      log("Reinstall mode: resetting extension and MCP config");
+      resetEnvironment();
+    }
+    installFlow();
   }
-
-  installFlow();
   log("Install complete");
-  log(
-    "If VS Code commands do not appear immediately, run 'Developer: Reload Window' in VS Code.",
-  );
+  if (mode !== "hooks-only") {
+    log(
+      "If VS Code commands do not appear immediately, run 'Developer: Reload Window' in VS Code.",
+    );
+  }
 } catch (error) {
   const message = error instanceof Error ? error.message : String(error);
   fail(message);
@@ -231,72 +241,86 @@ function resolveVsCodeMcpConfigPaths() {
   return unique(paths);
 }
 
+function preflightRetentiaHooks() {
+  const script=join(homedir(),'.retentia','hooks','retentia-enforcement.mjs');
+  const files=[script,join(homedir(),'.codex','hooks.json'),join(homedir(),'.claude','settings.json')]
+    .map(path=>({path,original:hookSnapshot(path)}));
+  const parse=row=>{
+    if (row.original===null) return {hooks:{}};
+    try {
+      const value=JSON.parse(row.original.toString('utf8'));
+      if (!value || typeof value!=='object' || Array.isArray(value)) throw Error('expected a JSON object');
+      return value;
+    } catch (error) { throw Error(`Could not parse ${row.path}: ${error.message}`); }
+  };
+  const codex=parse(files[1]),claude=parse(files[2]),specs=buildRetentiaHookSpecs(script);
+  upsertRetentiaHooks(codex,specs,{includeHandlerMetadata:true});
+  upsertRetentiaHooks(claude,specs);
+  files[0].updated=Buffer.from(RETENTIA_HOOK_SCRIPT);
+  files[1].updated=Buffer.from(JSON.stringify(codex,null,2)+'\n');
+  files[2].updated=Buffer.from(JSON.stringify(claude,null,2)+'\n');
+  return files;
+}
+
 function installRetentiaHooks() {
-  const hookScriptPath = writeRetentiaHookScript();
-  installCodexHooks(hookScriptPath);
-  installClaudeCodeHooks(hookScriptPath);
+  const files=preflightRetentiaHooks(),changed=[],createdDirs=[];
+  const ensureDir=dir=>{
+    if (existsSync(dir)) return;
+    const parent=dirname(dir);
+    if (parent===dir) throw Error(`Cannot create ${dir}`);
+    ensureDir(parent);
+    try { mkdirSync(dir); createdDirs.push(dir); }
+    catch (error) { if (error.code!=='EEXIST') throw error; }
+  };
+  const replace=(row,bytes,expected)=>{
+    ensureDir(dirname(row.path));
+    const temp=join(dirname(row.path),`.retentia-hook-${randomUUID()}.tmp`);
+    try {
+      writeFileSync(temp,bytes,{flag:'wx',mode:row.mode ?? 0o600});
+      if (row.mode !== undefined) chmodSync(temp,row.mode);
+      if (!sameHookSnapshot(hookSnapshot(row.path),expected)) throw Error(`Concurrent change: ${row.path}`);
+      renameSync(temp,row.path);
+    } finally { if (existsSync(temp)) unlinkSync(temp); }
+  };
+  try {
+    for (const row of files) {
+      if (row.original!==null && row.original.equals(row.updated)) continue;
+      if (row.original!==null) row.mode=lstatSync(row.path).mode;
+      else if (row===files[0]) row.mode=0o755;
+      replace(row,row.updated,row.original);
+      changed.push(row);
+    }
+  } catch (error) {
+    const unresolved=[];
+    for (const row of changed.reverse()) {
+      try {
+        if (!sameHookSnapshot(hookSnapshot(row.path),row.updated)) { unresolved.push(row.path); continue; }
+        if (row.original===null) unlinkSync(row.path);
+        else replace(row,row.original,row.updated);
+      } catch { unresolved.push(row.path); }
+    }
+    for (const dir of createdDirs.reverse()) {
+      try { rmdirSync(dir); } catch (failure) { if (failure.code!=='ENOENT') unresolved.push(dir); }
+    }
+    throw Error(`${error.message}${unresolved.length ? `; rollback incomplete: ${unresolved.join(', ')}` : ''}`);
+  }
 }
 
-function writeRetentiaHookScript() {
-  const hookScriptPath = join(
-    homedir(),
-    ".retentia",
-    "hooks",
-    "retentia-enforcement.mjs",
-  );
-  mkdirSync(dirname(hookScriptPath), { recursive: true });
-  writeFileSync(hookScriptPath, RETENTIA_HOOK_SCRIPT, "utf8");
-  chmodSync(hookScriptPath, 0o755);
-  log(`Retentia enforcement hook: ${hookScriptPath}`);
-  return hookScriptPath;
+function hookSnapshot(path) {
+  try {
+    const info=lstatSync(path);
+    if (!info.isFile() || info.isSymbolicLink()) throw Error(`Unsafe hook file: ${path}`);
+    return readFileSync(path);
+  } catch (error) { if (error.code==='ENOENT') return null; throw error; }
 }
+function sameHookSnapshot(a,b) { return a===null ? b===null : b!==null && a.equals(b); }
 
-function installCodexHooks(hookScriptPath) {
-  const codexDir = join(homedir(), ".codex");
-  mkdirSync(codexDir, { recursive: true });
-
-  const hooksPath = join(codexDir, "hooks.json");
-  const hooksConfig = readJsonObject(hooksPath, { hooks: {} });
-  upsertRetentiaHooks(hooksConfig, buildRetentiaHookSpecs(hookScriptPath), {
-    includeHandlerMetadata: true,
-  });
-  writeJson(hooksPath, hooksConfig);
-
-  log(`Codex Retentia hooks: ${hooksPath}`);
-}
-
-function installClaudeCodeHooks(hookScriptPath) {
-  const claudeDir = join(homedir(), ".claude");
-  mkdirSync(claudeDir, { recursive: true });
-
-  const settingsPath = join(claudeDir, "settings.json");
-  const settings = readJsonObject(settingsPath, {});
-  upsertRetentiaHooks(settings, buildRetentiaHookSpecs(hookScriptPath, true));
-  writeJson(settingsPath, settings);
-
-  log(`Claude Code Retentia hooks: ${settingsPath}`);
-}
-
-function buildRetentiaHookSpecs(hookScriptPath, includeToolMatchers = false) {
+function buildRetentiaHookSpecs(hookScriptPath) {
   const base = shellCommand([process.execPath, hookScriptPath]);
   return {
     UserPromptSubmit: {
       command: `${base} user-prompt-submit`,
       statusMessage: "Applying Retentia task policy",
-    },
-    PreToolUse: {
-      matcher: includeToolMatchers ? "*" : undefined,
-      command: `${base} pre-tool-use`,
-      statusMessage: "Checking Retentia-first policy",
-    },
-    PostToolUse: {
-      matcher: includeToolMatchers ? "*" : undefined,
-      command: `${base} post-tool-use`,
-      statusMessage: "Tracking Retentia usage",
-    },
-    Stop: {
-      command: `${base} stop`,
-      statusMessage: "Enforcing Retentia completion log",
     },
   };
 }
@@ -314,11 +338,35 @@ function upsertRetentiaHooks(
     config.hooks = {};
   }
 
-  for (const [eventName, spec] of Object.entries(specs)) {
+  for (const eventName of ['UserPromptSubmit', 'PreToolUse', 'PostToolUse', 'Stop']) {
+    const spec = specs[eventName];
     const existingGroups = Array.isArray(config.hooks[eventName])
       ? config.hooks[eventName]
       : [];
-    const filteredGroups = removeRetentiaHookHandlers(existingGroups);
+    let filteredGroups;
+    if (includeHandlerMetadata) {
+      // Codex trust keys include group and handler indices. Keep an empty
+      // group where removing our sole handler would otherwise shift another
+      // group's trust key. Mixed groups cannot be changed without shifting a
+      // handler index or changing the shared group fingerprint.
+      const removed = new Set();
+      filteredGroups = existingGroups.map((entry, index) => {
+        if (!entry || !Array.isArray(entry.hooks)) return entry;
+        const managed = entry.hooks.filter(isRetentiaEnforcementHook);
+        if (!managed.length) return entry;
+        if (managed.length !== entry.hooks.length)
+          throw Error(`Mixed Retentia and unrelated Codex handlers in ${eventName}; preserve trust and resolve the group explicitly`);
+        removed.add(index);
+        return {...entry, hooks:[]};
+      });
+      while (filteredGroups.length && removed.has(filteredGroups.length - 1)) filteredGroups.pop();
+    } else {
+      filteredGroups = removeRetentiaHookHandlers(existingGroups);
+    }
+    if (!spec) {
+      if (eventName in config.hooks) config.hooks[eventName] = filteredGroups;
+      continue;
+    }
     const handler = {
       type: "command",
       command: spec.command,
@@ -336,6 +384,26 @@ function upsertRetentiaHooks(
       group.matcher = spec.matcher;
     }
 
+    // Keep an unrelated hook's group index stable when updating the common
+    // one-handler registration; Codex associates trust with that position.
+    const managedIndexes = existingGroups.flatMap((entry, index) =>
+      entry && Array.isArray(entry.hooks) && entry.hooks.some(isRetentiaEnforcementHook) ? [index] : []);
+    if (managedIndexes.length === 1 && spec.matcher === undefined) {
+      const index = managedIndexes[0];
+      const entry = existingGroups[index];
+      if (entry.hooks.length === 1 && entry.matcher === undefined) {
+        const prior = entry.hooks[0];
+        // The existing Windows wrapper already calls the shared script with
+        // this event. Preserve its declaration and its existing Codex trust.
+        if (includeHandlerMetadata && eventName === 'UserPromptSubmit' && !prior.commandWindows &&
+            /[\\/]\.retentia[\\/]hooks[\\/]retentia-hook\.cmd["\s]+user-prompt-submit\s*$/i.test(prior.command)) {
+          config.hooks[eventName] = existingGroups;
+          continue;
+        }
+        config.hooks[eventName] = existingGroups.map((value, i) => i === index ? {...entry, hooks:[handler]} : value);
+        continue;
+      }
+    }
     config.hooks[eventName] = [...filteredGroups, group];
   }
 }
@@ -367,7 +435,8 @@ function isRetentiaEnforcementHook(hook) {
 
   return (
     hook.command.includes("retentia-enforcement.mjs") ||
-    hook.command.includes("retentia_enforcement.py")
+    hook.command.includes("retentia_enforcement.py") ||
+    /[\\/]retentia-hook\.cmd(?:["\s]|$)/i.test(hook.command)
   );
 }
 

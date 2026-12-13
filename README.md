@@ -166,6 +166,11 @@ RETENTIA_VSCODE_PROFILE="Profile Name" npm run reinstall:vscode
 ~/.retentia/hooks/retentia-enforcement.mjs
 ```
 
+For a hook-only reconciliation from an integrated source checkout, use
+`node scripts/vscode-install.mjs hooks-only`. This updates the shared script
+and its Retentia registrations for Codex and Claude Code without rebuilding
+dependencies, changing MCP configuration or reinstalling the VS Code extension.
+
 The installer registers that script in:
 
 ```text
@@ -175,25 +180,26 @@ The installer registers that script in:
 
 The hooks run on these lifecycle events:
 
-- `UserPromptSubmit`: injects Retentia-first task instructions into the model context.
-- `PreToolUse`: blocks non-Retentia technical tools until a Retentia read is observed.
-- `PostToolUse`: tracks whether the current turn has inspected and updated Retentia.
-- `Stop`: blocks task completion until Retentia has been updated after substantive work.
-
-Valid Retentia read tools are:
-
-- `memory_search`
-- `memory_context`
-- `dashboard_snapshot`
-
-Valid Retentia write tools are:
-
-- `agent_event`
-- `memory_add`
+- `UserPromptSubmit`: injects non-blocking guidance for memory and telemetry.
+  Per-tool tracking and completion blocking are not used.
 
 The hook installation is idempotent. Re-running the installer replaces older
 Retentia enforcement hooks while preserving unrelated hooks already configured
 for Codex or Claude Code.
+
+For Codex, an empty hook group may remain where removing a retired Retentia
+handler would otherwise move another hook's trust key. Empty groups execute no
+handler. The installer refuses mixed Retentia and unrelated handlers in one
+Codex group before installation or reinstall writes; resolve that configuration
+without changing unrelated trust. A changed hook declaration may require the
+normal Codex `/hooks` trust review. Installation alone does not prove dispatch.
+
+Deploy hooks only during exclusive maintenance: stop or close potential writers
+first, and back up the shared hook script, Codex `hooks.json` and Claude
+`settings.json`, or record which files are absent. Run the existing preflight
+and rollback path, then verify configuration, trust and activation. Defer
+activation if exclusive access cannot be established. The comparison followed
+by rename is not atomic against non-cooperating external writers.
 
 ## CLI Basics
 
